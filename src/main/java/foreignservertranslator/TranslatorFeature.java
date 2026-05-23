@@ -16,7 +16,11 @@ import mindustry.ui.dialogs.JoinDialog;
 import mindustry.ui.fragments.TranslatorChatFragment;
 import mindustry.ui.fragments.TranslatorChatFragment.TranslationSlot;
 
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.Properties;
 
 public final class TranslatorFeature{
     public static final String baseUrlKey = "fst.baseUrl";
@@ -28,8 +32,10 @@ public final class TranslatorFeature{
     public static final String bundleHintsKey = "fst.bundleHints";
     private static final String serversKey = "fst.foreignServers";
     private static final int maxStoredContext = 40;
+    private static final int maxBundleHints = 16;
 
     private static final ObjectMap<String, String> languageAliases = new ObjectMap<>();
+    private static final ObjectMap<String, GameBundle> bundleCache = new ObjectMap<>();
     private static final Seq<ChatEntry> chatHistory = new Seq<>();
     private static ObjectSet<String> foreignServers;
     private static String selectedServerKey;
@@ -129,13 +135,17 @@ public final class TranslatorFeature{
     }
 
     public static TranslationContext buildTranslationContext(String currentMessage){
+        return buildTranslationContext(currentMessage, null);
+    }
+
+    public static TranslationContext buildTranslationContext(String currentMessage, String targetLanguage){
         Seq<ChatEntry> entries = contextSnapshot();
-        Seq<String> bundleHints = Core.settings.getBool(bundleHintsKey, false) ? findBundleHints(currentMessage, entries) : new Seq<>();
+        Seq<String> bundleHints = Core.settings.getBool(bundleHintsKey, false) ? findBundleHints(currentMessage, entries, targetLanguage) : new Seq<>();
         return new TranslationContext(entries, bundleHints);
     }
 
     public static TranslationContext buildOutgoingTranslationContext(String currentMessage, OutgoingMessage outgoing){
-        TranslationContext context = buildTranslationContext(currentMessage);
+        TranslationContext context = buildTranslationContext(currentMessage, outgoing == null ? null : outgoing.targetLanguage);
         if(outgoing != null && outgoing.overrideToken != null){
             return context.withOutgoingOverride(outgoing.overrideToken, outgoing.targetLanguage);
         }
@@ -160,7 +170,7 @@ public final class TranslatorFeature{
         if(!isCurrentServerForeign() || sender == null || sender == Vars.player || message == null || message.trim().isEmpty()) return;
 
         String target = Core.settings.getString(incomingLanguageKey, "zh-Hans").trim();
-        TranslationContext context = buildTranslationContext(message);
+        TranslationContext context = buildTranslationContext(message, target);
         String speaker = safeSpeaker(sender.plainName());
         recordChat(speaker, message);
         TranslationSlot slot = reserveIncomingSlot(speaker, message);
@@ -209,7 +219,7 @@ public final class TranslatorFeature{
         }
     }
 
-    private static Seq<String> findBundleHints(String currentMessage, Seq<ChatEntry> context){
+    private static Seq<String> findBundleHints(String currentMessage, Seq<ChatEntry> context, String targetLanguage){
         Seq<String> sourceTexts = new Seq<>();
         sourceTexts.add(currentMessage);
         for(ChatEntry entry : context){
@@ -218,21 +228,45 @@ public final class TranslatorFeature{
 
         Seq<String> result = new Seq<>();
         ObjectSet<String> seen = new ObjectSet<>();
-        if(Core.bundle == null || Core.bundle.getProperties() == null) return result;
+        String sourceLanguage = detectBundleLanguage(currentMessage, sourceTexts);
+        String target = normalizeBundleLanguage(targetLanguage);
+        GameBundle sourceBundle = bundleForLanguage(sourceLanguage);
+        GameBundle targetBundle = bundleForLanguage(target);
+        GameBundle baseBundle = bundleForLanguage("en");
+        if(sourceBundle == null || targetBundle == null || baseBundle == null) return result;
 
-        for(ObjectMap.Entry<String, String> entry : Core.bundle.getProperties()){
-            String key = entry.key, value = entry.value;
-            String candidate = normalizedBundleValue(value);
-            if(candidate.length() < 3) continue;
+        ObjectSet<String> keys = new ObjectSet<>();
+        addBundleKeys(keys, sourceBundle);
+        addBundleKeys(keys, targetBundle);
+        addBundleKeys(keys, baseBundle);
+
+        for(String key : keys){
+            String sourceValue = sourceBundle.get(key, null);
+            if(sourceValue == null) continue;
+
+            String candidate = normalizedBundleValue(sourceValue);
+            if(!isMatchableBundleValue(key, candidate)) continue;
 
             for(String source : sourceTexts){
-                if(normalizeForMatch(source).contains(candidate) && seen.add(key)){
-                    result.add(key + " = " + oneLine(Strings.stripColors(value)));
+                if(matchesBundleValue(normalizeForMatch(source), candidate) && seen.add(key)){
+                    String targetValue = targetBundle.get(key, sourceValue);
+                    result.add(key + " | " + sourceLanguage + ": " + oneLine(Strings.stripColors(sourceValue)) + " | " + target + ": " + oneLine(Strings.stripColors(targetValue)));
                     break;
                 }
             }
+
+            if(result.size >= maxBundleHints) break;
         }
+
+        Log.info("[Info] ForeignServerTranslator bundle hint scan: source=@ target=@ matches=@ message=@", sourceLanguage, target, result.size, oneLine(currentMessage));
         return result;
+    }
+
+    private static void addBundleKeys(ObjectSet<String> keys, GameBundle bundle){
+        if(bundle == null) return;
+        for(String key : bundle.keys()){
+            keys.add(key);
+        }
     }
 
     private static String normalizedBundleValue(String value){
@@ -244,9 +278,167 @@ public final class TranslatorFeature{
         return normalized;
     }
 
+    private static boolean isMatchableBundleValue(String key, String candidate){
+        if(candidate.isEmpty() || candidate.indexOf('{') >= 0) return false;
+        if(isContentNameKey(key) && containsCjk(candidate)){
+            return candidate.length() >= 2;
+        }
+        if(containsCjk(candidate)){
+            return candidate.length() >= 4;
+        }
+        return candidate.length() >= 3;
+    }
+
+    private static boolean isContentNameKey(String key){
+        return key.endsWith(".name") && (key.startsWith("block.") || key.startsWith("unit.") || key.startsWith("item.") || key.startsWith("liquid.") || key.startsWith("status."));
+    }
+
+    private static boolean matchesBundleValue(String source, String candidate){
+        return !source.isEmpty() && !candidate.isEmpty() && source.contains(candidate);
+    }
+
     private static String normalizeForMatch(String value){
         if(value == null) return "";
         return Strings.stripColors(value).replace('\n', ' ').replace('\r', ' ').replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean containsCjk(String value){
+        for(int i = 0; i < value.length(); i++){
+            char c = value.charAt(i);
+            if(c >= '\u4e00' && c <= '\u9fff') return true;
+        }
+        return false;
+    }
+
+    private static String detectBundleLanguage(String primaryText, Seq<String> fallbackTexts){
+        String primary = detectBundleLanguage(primaryText);
+        return primary == null ? detectBundleLanguage(fallbackTexts) : primary;
+    }
+
+    private static String detectBundleLanguage(Seq<String> texts){
+        for(String text : texts){
+            String detected = detectBundleLanguage(text);
+            if(detected != null) return detected;
+        }
+        return currentBundleLanguage();
+    }
+
+    private static String detectBundleLanguage(String text){
+        int cjk = 0, kana = 0, hangul = 0, cyrillic = 0, thai = 0, arabic = 0, hebrew = 0, latin = 0;
+        if(text == null) return null;
+        for(int i = 0; i < text.length(); i++){
+            char c = text.charAt(i);
+            if(c >= '\u4e00' && c <= '\u9fff'){
+                cjk++;
+            }else if((c >= '\u3040' && c <= '\u30ff') || (c >= '\u31f0' && c <= '\u31ff')){
+                kana++;
+            }else if(c >= '\uac00' && c <= '\ud7af'){
+                hangul++;
+            }else if(c >= '\u0400' && c <= '\u04ff'){
+                cyrillic++;
+            }else if(c >= '\u0e00' && c <= '\u0e7f'){
+                thai++;
+            }else if(c >= '\u0600' && c <= '\u06ff'){
+                arabic++;
+            }else if(c >= '\u0590' && c <= '\u05ff'){
+                hebrew++;
+            }else if((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')){
+                latin++;
+            }
+        }
+
+        if(kana > 0) return "ja";
+        if(hangul > 0) return "ko";
+        if(cjk > 0) return "zh-Hans";
+        if(cyrillic > 0) return "ru";
+        if(thai > 0) return "th";
+        if(arabic > 0) return "ar";
+        if(hebrew > 0) return "he";
+        return latin > 0 ? "en" : null;
+    }
+
+    private static String currentBundleLanguage(){
+        if(Core.bundle != null && Core.bundle.getLocale() != null){
+            Locale locale = Core.bundle.getLocale();
+            if("zh".equals(locale.getLanguage())){
+                return "TW".equalsIgnoreCase(locale.getCountry()) ? "zh-Hant" : "zh-Hans";
+            }
+            if(!locale.getLanguage().isEmpty()) return locale.getLanguage();
+        }
+        return "en";
+    }
+
+    private static String normalizeBundleLanguage(String language){
+        if(language == null || language.trim().isEmpty()) return currentBundleLanguage();
+        String normalized = language.trim().replace('_', '-');
+        String lower = normalized.toLowerCase(Locale.ROOT);
+        if(lower.equals("zh") || lower.equals("zh-hans") || lower.equals("zh-cn")) return "zh-Hans";
+        if(lower.equals("zh-hant") || lower.equals("zh-tw") || lower.equals("zh-hk")) return "zh-Hant";
+        if(lower.equals("pt-br")) return "pt-BR";
+        if(lower.equals("pt-pt")) return "pt-PT";
+        int dash = lower.indexOf('-');
+        return dash < 0 ? lower : lower.substring(0, dash);
+    }
+
+    private static GameBundle bundleForLanguage(String language){
+        String key = normalizeBundleLanguage(language);
+        if(bundleCache.containsKey(key)) return bundleCache.get(key);
+
+        GameBundle base = bundleCache.get("en");
+        if(base == null){
+            ObjectMap<String, String> baseValues = loadBundleProperties("bundle.properties");
+            if(baseValues == null){
+                Log.warn("ForeignServerTranslator failed to load embedded Mindustry base bundle.");
+                return null;
+            }
+            base = new GameBundle("en", baseValues);
+            bundleCache.put("en", base);
+        }
+
+        if("en".equals(key)) return base;
+
+        ObjectMap<String, String> localized = loadBundleProperties(bundleFileName(key));
+        if(localized == null){
+            Log.info("[Info] ForeignServerTranslator embedded Mindustry bundle missing for @; using English fallback.", key);
+            bundleCache.put(key, base);
+            return base;
+        }
+
+        ObjectMap<String, String> merged = new ObjectMap<>();
+        merged.putAll(base.values);
+        merged.putAll(localized);
+        GameBundle bundle = new GameBundle(key, merged);
+        bundleCache.put(key, bundle);
+        return bundle;
+    }
+
+    private static ObjectMap<String, String> loadBundleProperties(String fileName){
+        try(InputStream stream = TranslatorFeature.class.getResourceAsStream("/fst-bundles/" + fileName)){
+            if(stream == null) return null;
+
+            Properties properties = new Properties();
+            properties.load(new InputStreamReader(stream, StandardCharsets.UTF_8));
+
+            ObjectMap<String, String> values = new ObjectMap<>(properties.size());
+            for(String key : properties.stringPropertyNames()){
+                values.put(key, properties.getProperty(key));
+            }
+            return values;
+        }catch(Throwable error){
+            Log.warn("ForeignServerTranslator failed to load embedded Mindustry bundle @: @", fileName, error.getMessage());
+            return null;
+        }
+    }
+
+    private static String bundleFileName(String language){
+        if("en".equals(language)) return "bundle.properties";
+        if("zh-Hans".equals(language)) return "bundle_zh_CN.properties";
+        if("zh-Hant".equals(language)) return "bundle_zh_TW.properties";
+        if("pt-BR".equals(language)) return "bundle_pt_BR.properties";
+        if("pt-PT".equals(language) || "pt".equals(language)) return "bundle_pt_PT.properties";
+        if("id".equals(language)) return "bundle_id_ID.properties";
+        if("uk".equals(language)) return "bundle_uk_UA.properties";
+        return "bundle_" + language + ".properties";
     }
 
     private static String safeSpeaker(String value){
@@ -317,6 +509,24 @@ public final class TranslatorFeature{
             this.targetLanguage = targetLanguage;
             this.translatable = translatable;
             this.overrideToken = overrideToken;
+        }
+    }
+
+    private static final class GameBundle{
+        final String language;
+        final ObjectMap<String, String> values;
+
+        GameBundle(String language, ObjectMap<String, String> values){
+            this.language = language;
+            this.values = values;
+        }
+
+        String get(String key, String def){
+            return values.get(key, def);
+        }
+
+        Iterable<String> keys(){
+            return values.keys();
         }
     }
 
