@@ -18,7 +18,7 @@ Foreign Server Translator 是一个 Mindustry 纯客户端 Java 模组，用来�
 - 读取其他玩家的聊天消息并翻译成本地目标语言，译文会显示在原消息下方。
 - 翻译请求发出后先显示占位行 `=>...`，翻译完成后替换该行，避免异步延迟导致译文错位。
 - 拦截自己按 Enter 发送的聊天，翻译成服务器语言后再发送。
-- 默认发送目标语言为英文；也可以用 `/RU text`、`/JP text`、`/JR text` 等语言代码临时指定目标语言。
+- 默认发送目标语言为英文；也可以用 `'RU text`、`'JP text`、`'JR text` 等语言代码临时指定目标语言。
 - 保留 `/t ` 与 `/a ` 聊天前缀。
 - 默认使用 Microsoft Translator。
 - 可填写 OpenAI 兼容接口的 `base_url`、`apikey`、`model` 来改用 AI 翻译。
@@ -45,9 +45,9 @@ Foreign Server Translator 是一个 Mindustry 纯客户端 Java 模组，用来�
 5. 需要临时指定目标语言时，在消息前加语言代码，例如：
 
 ```text
-/RU 你好
-/JP 你好
-/JR 你好
+'RU 你好
+'JP 你好
+'JR 你好
 ```
 
 ### 设置
@@ -97,7 +97,7 @@ It does not modify the server and does not require server-side installation. Mar
 - Translates messages from other players and shows the translation under the original message.
 - Shows a `=>...` placeholder immediately and replaces it when the async translation finishes, keeping translations aligned with their source messages.
 - Intercepts your chat after pressing Enter, translates it to the server language, then sends the translated message.
-- Defaults outgoing translation to English; language-code prefixes such as `/RU text`, `/JP text`, and `/JR text` override the target language for one message.
+- Defaults outgoing translation to English; language-code prefixes such as `'RU text`, `'JP text`, and `'JR text` override the target language for one message.
 - Preserves `/t ` and `/a ` chat prefixes.
 - Uses Microsoft Translator by default.
 - Supports OpenAI-compatible translation by setting `base_url`, `apikey`, and `model`.
@@ -124,9 +124,9 @@ Android uses the same `ForeignServerTranslator.jar` from Releases; it includes `
 5. Prefix a message with a language code to override the target language for that message:
 
 ```text
-/RU Hello
-/JP Hello
-/JR Hello
+'RU Hello
+'JP Hello
+'JR Hello
 ```
 
 ### Settings

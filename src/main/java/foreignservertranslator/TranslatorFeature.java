@@ -114,21 +114,14 @@ public final class TranslatorFeature{
             prefix = body.substring(0, 3);
             body = body.substring(3).trim();
         }else if(body.startsWith("/")){
-            String[] first = splitFirst(body);
-            String language = first[1] == null ? null : languageAliases.get(first[0].substring(1).toUpperCase(Locale.ROOT));
-            if(language == null){
-                return new OutgoingMessage(message, "", null, false);
-            }
+            return new OutgoingMessage(message, "", null, false);
         }
 
         String target = Core.settings.getString(outgoingLanguageKey, "en").trim();
-        String[] first = splitFirst(body);
-        if(first[1] != null && first[0].startsWith("/")){
-            String override = languageAliases.get(first[0].substring(1).toUpperCase(Locale.ROOT));
-            if(override != null){
-                target = override;
-                body = first[1];
-            }
+        LanguageOverride override = parseLanguageOverride(body);
+        if(override != null){
+            target = override.language;
+            body = override.body;
         }
         return new OutgoingMessage(prefix, body, target.isEmpty() ? "en" : target, true);
     }
@@ -263,12 +256,36 @@ public final class TranslatorFeature{
         }
     }
 
-    private static String[] splitFirst(String body){
-        int space = body.indexOf(' ');
-        if(space <= 0 || space >= body.length() - 1){
-            return new String[]{body, null};
+    private static LanguageOverride parseLanguageOverride(String body){
+        if(body == null || !body.startsWith("'")) return null;
+
+        int end = 1;
+        while(end < body.length()){
+            char c = body.charAt(end);
+            if((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-'){
+                end++;
+            }else{
+                break;
+            }
         }
-        return new String[]{body.substring(0, space), body.substring(space + 1).trim()};
+
+        if(end <= 1 || end >= body.length()) return null;
+
+        String language = languageAliases.get(body.substring(1, end).toUpperCase(Locale.ROOT));
+        if(language == null) return null;
+
+        String text = body.substring(end).trim();
+        return text.isEmpty() ? null : new LanguageOverride(language, text);
+    }
+
+    private static final class LanguageOverride{
+        final String language;
+        final String body;
+
+        LanguageOverride(String language, String body){
+            this.language = language;
+            this.body = body;
+        }
     }
 
     public static final class OutgoingMessage{
