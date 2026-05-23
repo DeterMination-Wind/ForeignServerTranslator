@@ -274,7 +274,7 @@ public class TranslatorChatFragment extends ChatFragment{
         }
 
         String body = UI.formatIcons(outgoing.body);
-        TranslatorFeature.TranslationContext context = TranslatorFeature.buildTranslationContext(body);
+        TranslatorFeature.TranslationContext context = TranslatorFeature.buildOutgoingTranslationContext(body, outgoing);
         TranslatorFeature.recordOwnMessage(body);
         TranslationService.translate(body, outgoing.targetLanguage, context, translated -> {
             String sent = outgoing.prefix + TranslatorFeature.renderMarkup(translated);

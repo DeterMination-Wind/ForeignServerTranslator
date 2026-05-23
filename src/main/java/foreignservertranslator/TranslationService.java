@@ -23,18 +23,19 @@ public final class TranslationService{
     }
 
     public static void translate(String text, String targetLanguage, TranslationContext context, Cons<String> success, Cons<Throwable> failure){
+        targetLanguage = effectiveTargetLanguage(targetLanguage, context);
         String baseUrl = Core.settings.getString(TranslatorFeature.baseUrlKey, "").trim();
         String apiKey = Core.settings.getString(TranslatorFeature.apiKeyKey, "").trim();
         if(!baseUrl.isEmpty() && !apiKey.isEmpty()){
             translateOpenAi(text, targetLanguage, context, baseUrl, apiKey, success, failure);
         }else{
-            translateMicrosoft(text, targetLanguage, success, failure);
+            translateMicrosoft(text, targetLanguage, context, success, failure);
         }
     }
 
-    private static void translateMicrosoft(String text, String targetLanguage, Cons<String> success, Cons<Throwable> failure){
+    private static void translateMicrosoft(String text, String targetLanguage, TranslationContext context, Cons<String> success, Cons<Throwable> failure){
         if(microsoftToken != null && Time.timeSinceMillis(microsoftTokenTime) < 8 * 60 * 1000L){
-            sendMicrosoft(text, targetLanguage, success, failure);
+            sendMicrosoft(text, targetLanguage, context, success, failure);
             return;
         }
 
@@ -44,12 +45,17 @@ public final class TranslationService{
             .submit(response -> {
                 microsoftToken = response.getResultAsString().trim();
                 microsoftTokenTime = Time.millis();
-                sendMicrosoft(text, targetLanguage, success, failure);
+                sendMicrosoft(text, targetLanguage, context, success, failure);
             });
     }
 
-    private static void sendMicrosoft(String text, String targetLanguage, Cons<String> success, Cons<Throwable> failure){
+    private static void sendMicrosoft(String text, String targetLanguage, TranslationContext context, Cons<String> success, Cons<Throwable> failure){
         Jval body = Jval.newArray().add(Jval.newObject().put("Text", text));
+        if(context != null && context.outgoingOverrideToken != null){
+            Log.info("[Info] ForeignServerTranslator Microsoft translation target overridden by '@': @ (@)", "'" + context.outgoingOverrideToken, LanguageCatalog.display(targetLanguage), targetLanguage);
+        }else{
+            Log.info("[Info] ForeignServerTranslator Microsoft translation target: @ (@)", LanguageCatalog.display(targetLanguage), targetLanguage);
+        }
         Http.post(microsoftTranslate + targetLanguage)
             .header("Authorization", "Bearer " + microsoftToken)
             .header("Content-Type", "application/json")
@@ -85,6 +91,11 @@ public final class TranslationService{
                 instruction.append("- ").append(hint).append('\n');
             }
             instruction.append('\n');
+        }
+        if(context != null && context.outgoingOverrideToken != null){
+            instruction.append("The outgoing chat prefix '").append(context.outgoingOverrideToken)
+                .append(" selected ").append(target).append(" (").append(targetLanguage)
+                .append(") for this single message. This temporary target-language override supersedes the default outgoing language setting.\n\n");
         }
         instruction.append("You translate in-game chat for Mindustry. Translate only the latest message into ")
             .append(target).append(". Preserve valid Mindustry markup such as [#RRGGBB], [accent], [], and icon glyphs when it appears in the latest message. Output exactly one translated message only, without quotes, labels, explanations, or the previous context.");
@@ -137,6 +148,13 @@ public final class TranslationService{
         if(endpoint.endsWith("/chat/completions")) return endpoint;
         if(!endpoint.endsWith("/v1")) endpoint += "/v1";
         return endpoint + "/chat/completions";
+    }
+
+    private static String effectiveTargetLanguage(String targetLanguage, TranslationContext context){
+        if(context != null && context.outgoingTargetLanguage != null && !context.outgoingTargetLanguage.trim().isEmpty()){
+            return context.outgoingTargetLanguage.trim();
+        }
+        return targetLanguage == null || targetLanguage.trim().isEmpty() ? "en" : targetLanguage.trim();
     }
 
     private static long usageToken(Jval root, String name, long fallback){

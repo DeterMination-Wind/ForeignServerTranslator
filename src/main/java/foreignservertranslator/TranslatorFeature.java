@@ -118,18 +118,28 @@ public final class TranslatorFeature{
         }
 
         String target = Core.settings.getString(outgoingLanguageKey, "en").trim();
+        String overrideToken = null;
         LanguageOverride override = parseLanguageOverride(body);
         if(override != null){
             target = override.language;
             body = override.body;
+            overrideToken = override.token;
         }
-        return new OutgoingMessage(prefix, body, target.isEmpty() ? "en" : target, true);
+        return new OutgoingMessage(prefix, body, target.isEmpty() ? "en" : target, true, overrideToken);
     }
 
     public static TranslationContext buildTranslationContext(String currentMessage){
         Seq<ChatEntry> entries = contextSnapshot();
         Seq<String> bundleHints = Core.settings.getBool(bundleHintsKey, false) ? findBundleHints(currentMessage, entries) : new Seq<>();
         return new TranslationContext(entries, bundleHints);
+    }
+
+    public static TranslationContext buildOutgoingTranslationContext(String currentMessage, OutgoingMessage outgoing){
+        TranslationContext context = buildTranslationContext(currentMessage);
+        if(outgoing != null && outgoing.overrideToken != null){
+            return context.withOutgoingOverride(outgoing.overrideToken, outgoing.targetLanguage);
+        }
+        return context;
     }
 
     public static void recordOwnMessage(String message){
@@ -275,14 +285,16 @@ public final class TranslatorFeature{
         if(language == null) return null;
 
         String text = body.substring(end).trim();
-        return text.isEmpty() ? null : new LanguageOverride(language, text);
+        return text.isEmpty() ? null : new LanguageOverride(body.substring(1, end), language, text);
     }
 
     private static final class LanguageOverride{
+        final String token;
         final String language;
         final String body;
 
-        LanguageOverride(String language, String body){
+        LanguageOverride(String token, String language, String body){
+            this.token = token;
             this.language = language;
             this.body = body;
         }
@@ -293,12 +305,18 @@ public final class TranslatorFeature{
         public final String body;
         public final String targetLanguage;
         public final boolean translatable;
+        public final String overrideToken;
 
         public OutgoingMessage(String prefix, String body, String targetLanguage, boolean translatable){
+            this(prefix, body, targetLanguage, translatable, null);
+        }
+
+        public OutgoingMessage(String prefix, String body, String targetLanguage, boolean translatable, String overrideToken){
             this.prefix = prefix;
             this.body = body;
             this.targetLanguage = targetLanguage;
             this.translatable = translatable;
+            this.overrideToken = overrideToken;
         }
     }
 
@@ -315,10 +333,22 @@ public final class TranslatorFeature{
     public static final class TranslationContext{
         public final Seq<ChatEntry> messages;
         public final Seq<String> bundleHints;
+        public final String outgoingOverrideToken;
+        public final String outgoingTargetLanguage;
 
         public TranslationContext(Seq<ChatEntry> messages, Seq<String> bundleHints){
+            this(messages, bundleHints, null, null);
+        }
+
+        public TranslationContext(Seq<ChatEntry> messages, Seq<String> bundleHints, String outgoingOverrideToken, String outgoingTargetLanguage){
             this.messages = messages;
             this.bundleHints = bundleHints;
+            this.outgoingOverrideToken = outgoingOverrideToken;
+            this.outgoingTargetLanguage = outgoingTargetLanguage;
+        }
+
+        public TranslationContext withOutgoingOverride(String token, String targetLanguage){
+            return new TranslationContext(messages, bundleHints, token, targetLanguage);
         }
     }
 }

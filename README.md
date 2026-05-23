@@ -19,6 +19,7 @@ Foreign Server Translator 是一个 Mindustry 纯客户端 Java 模组，用来�
 - 翻译请求发出后先显示占位行 `=>...`，翻译完成后替换该行，避免异步延迟导致译文错位。
 - 拦截自己按 Enter 发送的聊天，翻译成服务器语言后再发送。
 - 默认发送目标语言为英文；也可以用 `'RU text`、`'JP text`、`'JR text` 等语言代码临时指定目标语言。
+- 语言代码前缀只影响当前消息；OpenAI prompt 与 Microsoft 翻译目标都会按本次前缀临时覆盖。
 - 保留 `/t ` 与 `/a ` 聊天前缀。
 - 默认使用 Microsoft Translator。
 - 可填写 OpenAI 兼容接口的 `base_url`、`apikey`、`model` 来改用 AI 翻译。
@@ -98,6 +99,7 @@ It does not modify the server and does not require server-side installation. Mar
 - Shows a `=>...` placeholder immediately and replaces it when the async translation finishes, keeping translations aligned with their source messages.
 - Intercepts your chat after pressing Enter, translates it to the server language, then sends the translated message.
 - Defaults outgoing translation to English; language-code prefixes such as `'RU text`, `'JP text`, and `'JR text` override the target language for one message.
+- Language-code prefixes affect only the current message; the OpenAI prompt and Microsoft translation target are temporarily overridden for that send.
 - Preserves `/t ` and `/a ` chat prefixes.
 - Uses Microsoft Translator by default.
 - Supports OpenAI-compatible translation by setting `base_url`, `apikey`, and `model`.
