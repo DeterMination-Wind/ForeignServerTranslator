@@ -33,6 +33,7 @@ public final class TranslatorFeature{
     private static final String serversKey = "fst.foreignServers";
     private static final int maxStoredContext = 40;
     private static final int maxBundleHints = 16;
+    private static final String languageOverridePrefixes = "'\u2019";
 
     private static final ObjectMap<String, String> languageAliases = new ObjectMap<>();
     private static final ObjectMap<String, GameBundle> bundleCache = new ObjectMap<>();
@@ -459,7 +460,7 @@ public final class TranslatorFeature{
     }
 
     private static LanguageOverride parseLanguageOverride(String body){
-        if(body == null || !body.startsWith("'")) return null;
+        if(body == null || body.isEmpty() || !isLanguageOverridePrefix(body.charAt(0))) return null;
 
         int end = 1;
         while(end < body.length()){
@@ -478,6 +479,10 @@ public final class TranslatorFeature{
 
         String text = body.substring(end).trim();
         return text.isEmpty() ? null : new LanguageOverride(body.substring(1, end), language, text);
+    }
+
+    private static boolean isLanguageOverridePrefix(char value){
+        return languageOverridePrefixes.indexOf(value) >= 0;
     }
 
     private static final class LanguageOverride{
