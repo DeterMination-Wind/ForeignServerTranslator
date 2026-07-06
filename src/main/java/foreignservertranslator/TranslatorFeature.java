@@ -2,17 +2,17 @@ package foreignservertranslator;
 
 import arc.Core;
 import arc.Events;
+import arc.func.Cons;
 import arc.struct.ObjectMap;
 import arc.struct.ObjectSet;
 import arc.struct.Seq;
 import arc.util.Log;
 import arc.util.Strings;
+import arc.util.Time;
 import mindustry.Vars;
 import mindustry.game.EventType.ClientPreConnectEvent;
 import mindustry.game.EventType.PlayerChatEvent;
-import mindustry.game.EventType.Trigger;
 import mindustry.gen.Player;
-import mindustry.ui.dialogs.JoinDialog;
 import mindustry.ui.fragments.TranslatorChatFragment;
 import mindustry.ui.fragments.TranslatorChatFragment.TranslationSlot;
 
@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Properties;
 
 public final class TranslatorFeature{
+    public static final String openAiEnabledKey = "fst.openAiEnabled";
     public static final String baseUrlKey = "fst.baseUrl";
     public static final String apiKeyKey = "fst.apiKey";
     public static final String modelKey = "fst.model";
@@ -30,17 +31,28 @@ public final class TranslatorFeature{
     public static final String outgoingLanguageKey = "fst.outgoingLanguage";
     public static final String contextMessagesKey = "fst.contextMessages";
     public static final String bundleHintsKey = "fst.bundleHints";
+    public static final String fullBundleContextKey = "fst.fullBundleContext";
     private static final String serversKey = "fst.foreignServers";
     private static final int maxStoredContext = 40;
     private static final int maxBundleHints = 16;
+    private static final long recentPlayerLineMillis = 15000L;
     private static final String languageOverridePrefixes = "'\u2019";
 
     private static final ObjectMap<String, String> languageAliases = new ObjectMap<>();
     private static final ObjectMap<String, GameBundle> bundleCache = new ObjectMap<>();
+    private static final ObjectMap<String, String> fullBundleCache = new ObjectMap<>();
     private static final Seq<ChatEntry> chatHistory = new Seq<>();
+    private static final Seq<RecentPlayerLine> recentPlayerLines = new Seq<>();
+    private static final Seq<PendingServerTranslation> pendingServerTranslations = new Seq<>();
+    private static final ObjectSet<String> detectingServers = new ObjectSet<>();
     private static ObjectSet<String> foreignServers;
     private static String selectedServerKey;
     private static boolean initialized;
+
+    /** Returns the current server key for cache access (package-private). */
+    static String selectedServerKey(){
+        return selectedServerKey;
+    }
 
     private TranslatorFeature(){
     }
@@ -49,6 +61,7 @@ public final class TranslatorFeature{
         if(initialized) return;
         initialized = true;
 
+        Core.settings.defaults(openAiEnabledKey, false);
         Core.settings.defaults(baseUrlKey, "");
         Core.settings.defaults(apiKeyKey, "");
         Core.settings.defaults(modelKey, "gpt-4o-mini");
@@ -56,6 +69,12 @@ public final class TranslatorFeature{
         Core.settings.defaults(outgoingLanguageKey, "en");
         Core.settings.defaults(contextMessagesKey, 3);
         Core.settings.defaults(bundleHintsKey, false);
+        Core.settings.defaults(fullBundleContextKey, false);
+        Core.settings.defaults("fst.marker.openAiEnabled", false);
+        Core.settings.defaults("fst.marker.baseUrl", "");
+        Core.settings.defaults("fst.marker.apiKey", "");
+        Core.settings.defaults("fst.marker.model", "gpt-4o-mini");
+        TranslatorCache.init();
 
         alias("EN", "en", "US", "UK", "GB");
         alias("JA", "ja", "JP", "JR");
@@ -80,6 +99,7 @@ public final class TranslatorFeature{
         Events.on(ClientPreConnectEvent.class, event -> {
             if(event.host != null){
                 selectedServerKey = serverKey(event.host.address, event.host.port);
+                resetSessionState();
             }
         });
 
@@ -92,6 +112,15 @@ public final class TranslatorFeature{
 
     public static void selectServer(String key){
         selectedServerKey = key;
+        resetSessionState();
+    }
+
+    public static void resetSessionState(){
+        chatHistory.clear();
+        recentPlayerLines.clear();
+        pendingServerTranslations.clear();
+        detectingServers.clear();
+        WorldTextTranslator.resetSession();
     }
 
     public static boolean isCurrentServerForeign(){
@@ -135,27 +164,189 @@ public final class TranslatorFeature{
         return new OutgoingMessage(prefix, body, target.isEmpty() ? "en" : target, true, overrideToken);
     }
 
-    public static TranslationContext buildTranslationContext(String currentMessage){
-        return buildTranslationContext(currentMessage, null);
+    public static IncomingHint parseIncomingHint(String text){
+        LanguageOverride override = parseLanguageOverride(text);
+        if(override == null) return null;
+        return new IncomingHint(override.token, override.language, override.body);
     }
 
-    public static TranslationContext buildTranslationContext(String currentMessage, String targetLanguage){
-        Seq<ChatEntry> entries = contextSnapshot();
-        Seq<String> bundleHints = Core.settings.getBool(bundleHintsKey, false) ? findBundleHints(currentMessage, entries, targetLanguage) : new Seq<>();
-        return new TranslationContext(entries, bundleHints);
+    public static boolean shouldTranslateServerText(String text){
+        return shouldTranslateWorldText(text);
     }
 
-    public static TranslationContext buildOutgoingTranslationContext(String currentMessage, OutgoingMessage outgoing){
-        TranslationContext context = buildTranslationContext(currentMessage, outgoing == null ? null : outgoing.targetLanguage);
-        if(outgoing != null && outgoing.overrideToken != null){
-            return context.withOutgoingOverride(outgoing.overrideToken, outgoing.targetLanguage);
+    public static boolean shouldTranslateWorldText(String text){
+        if(text == null) return false;
+
+        String normalized = normalizeForMatch(text);
+        if(normalized.isEmpty() || normalized.startsWith("=>")) return false;
+        if(isLocalBundleReference(text)) return false;
+        if(parseIncomingHint(text) != null) return true;
+        return isCurrentServerForeign();
+    }
+
+    public static String stripIncomingHint(String text){
+        IncomingHint hint = parseIncomingHint(text);
+        return hint == null ? text : hint.body;
+    }
+
+    public static String worldTextSourceLanguage(String text){
+        IncomingHint hint = parseIncomingHint(text);
+        return hint == null ? "" : normalizeLanguageCode(hint.language);
+    }
+
+    public static void translateWorldText(String text, Cons<String> success, Cons<Throwable> failure){
+        String target = Core.settings.getString(incomingLanguageKey, "zh-Hans").trim();
+        translateWorldText(text, target.isEmpty() ? "zh-Hans" : target, success, failure);
+    }
+
+    public static void translateWorldText(String text, String targetLanguage, Cons<String> success, Cons<Throwable> failure){
+        if(text == null){
+            success.get("");
+            return;
         }
-        return context;
+
+        String stripped = stripIncomingHint(text);
+        if(!shouldTranslateWorldText(text)){
+            success.get(stripped);
+            return;
+        }
+
+        String hintedSource = worldTextSourceLanguage(text);
+        if(!hintedSource.isEmpty()){
+            translateServerTextWithSource(selectedServerKey == null ? "" : selectedServerKey, hintedSource, targetLanguage, stripped, success, failure);
+            return;
+        }
+
+        translateServerText(stripped, targetLanguage, success, failure);
     }
 
-    public static void recordOwnMessage(String message){
-        String name = Vars.player == null ? "You" : safeSpeaker(Vars.player.plainName());
-        recordChat(name.isEmpty() ? "You" : name, message);
+    public static void translateServerChatLine(String renderedMessage){
+        if(!shouldTranslateServerText(renderedMessage) || isRecentPlayerChatLine(renderedMessage)) return;
+
+        TranslationSlot slot = reserveIncomingSlot("", renderedMessage);
+        translateWorldText(renderedMessage, translated -> {
+            completeIncomingSlot(slot, "[lightgray]=> " + renderMarkup(translated) + "[]");
+        }, error -> {
+            Log.warn("ForeignServerTranslator failed to translate server chat line: @", error.getMessage());
+            completeIncomingSlot(slot, Core.bundle.get("fst.translate.server.failed", "[scarlet]Failed to translate server message.[]"));
+        });
+    }
+
+    public static void translateServerText(String text, Cons<String> success, Cons<Throwable> failure){
+        String target = Core.settings.getString(incomingLanguageKey, "zh-Hans").trim();
+        translateServerText(text, target.isEmpty() ? "zh-Hans" : target, success, failure);
+    }
+
+    public static void translateServerText(String text, String targetLanguage, Cons<String> success, Cons<Throwable> failure){
+        String stripped = stripIncomingHint(text);
+        if(!shouldTranslateServerText(text)){
+            success.get(stripped);
+            return;
+        }
+
+        String server = selectedServerKey == null ? "" : selectedServerKey;
+        String target = targetLanguage == null || targetLanguage.trim().isEmpty() ? "zh-Hans" : targetLanguage.trim();
+        String hintedSource = worldTextSourceLanguage(text);
+        if(!hintedSource.isEmpty()){
+            translateServerTextWithSource(server, hintedSource, target, stripped, success, failure);
+            return;
+        }
+        if(!TranslationService.isOpenAiEnabled()){
+            translateServerTextWithSource(server, "auto", target, stripped, success, failure);
+            return;
+        }
+
+        if(!TranslationService.hasOpenAiConfig()){
+            failure.get(new IllegalStateException("OpenAI translation is enabled but Base URL or API key is missing."));
+            return;
+        }
+
+        String sourceLanguage = TranslatorCache.getServerLanguage(server);
+        if(sourceLanguage != null && !sourceLanguage.trim().isEmpty()){
+            translateServerTextWithSource(server, sourceLanguage.trim(), target, stripped, success, failure);
+            return;
+        }
+
+        pendingServerTranslations.add(new PendingServerTranslation(server, stripped, target, success, failure));
+        startServerLanguageDetection(server, stripped);
+    }
+
+    private static void translateServerTextWithSource(String server, String sourceLanguage, String targetLanguage, String text, Cons<String> success, Cons<Throwable> failure){
+        String source = normalizeLanguageCode(sourceLanguage);
+        if(source.isEmpty()) source = "auto";
+        String target = targetLanguage == null || targetLanguage.trim().isEmpty() ? "zh-Hans" : targetLanguage.trim();
+        final String cacheSource = source;
+
+        String cached = TranslatorCache.getTranslation(server, cacheSource, target, text);
+        if(cached != null && !cached.isEmpty()){
+            success.get(cached);
+            return;
+        }
+
+        TranslationContext context = buildServerTranslationContext(text, cacheSource, target);
+        TranslationService.translate(text, target, context, translated -> {
+            TranslatorCache.putTranslation(server, cacheSource, target, text, translated);
+            success.get(translated);
+        }, failure);
+    }
+
+    private static TranslationContext buildServerTranslationContext(String text, String sourceLanguage, String targetLanguage){
+        Seq<String> bundleHints = new Seq<>();
+        String fullBundleContext = "";
+        if(TranslationService.isOpenAiEnabled()){
+            if(Core.settings.getBool(fullBundleContextKey, false)){
+                fullBundleContext = buildFullBundleContext(sourceLanguage, targetLanguage);
+            }else if(Core.settings.getBool(bundleHintsKey, false)){
+                bundleHints = findBundleHints(text, new Seq<>(), targetLanguage, sourceLanguage);
+            }
+        }
+        return new TranslationContext(new Seq<>(), bundleHints, null, null, normalizeLanguageCode(sourceLanguage), true, fullBundleContext);
+    }
+
+    private static void startServerLanguageDetection(String server, String sample){
+        if(server == null || server.isEmpty() || !detectingServers.add(server)) return;
+
+        Log.info("[Info] ForeignServerTranslator detecting server language for @ from server UI/system text: @", server, oneLine(sample));
+        TranslationService.detectLanguage(sample, detected -> {
+            String language = normalizeLanguageCode(detected);
+            detectingServers.remove(server);
+            if(language.isEmpty()){
+                failPendingServerTranslations(server, new IllegalStateException("OpenAI language detection returned an empty language code."));
+                return;
+            }
+
+            TranslatorCache.putServerLanguage(server, language);
+            Log.info("[Info] ForeignServerTranslator detected server language for @: @", server, language);
+            drainPendingServerTranslations(server, language);
+        }, error -> {
+            detectingServers.remove(server);
+            failPendingServerTranslations(server, error);
+        });
+    }
+
+    private static void drainPendingServerTranslations(String server, String language){
+        Seq<PendingServerTranslation> drained = new Seq<>();
+        for(int i = pendingServerTranslations.size - 1; i >= 0; i--){
+            PendingServerTranslation pending = pendingServerTranslations.get(i);
+            if(pending.server.equals(server)){
+                drained.add(pending);
+                pendingServerTranslations.remove(i);
+            }
+        }
+
+        for(PendingServerTranslation pending : drained){
+            translateServerTextWithSource(server, language, pending.targetLanguage, pending.text, pending.success, pending.failure);
+        }
+    }
+
+    private static void failPendingServerTranslations(String server, Throwable error){
+        for(int i = pendingServerTranslations.size - 1; i >= 0; i--){
+            PendingServerTranslation pending = pendingServerTranslations.get(i);
+            if(pending.server.equals(server)){
+                pendingServerTranslations.remove(i);
+                pending.failure.get(error);
+            }
+        }
     }
 
     public static String renderMarkup(String value){
@@ -168,15 +359,18 @@ public final class TranslatorFeature{
     }
 
     private static void onPlayerMessage(Player sender, String message){
-        if(!isCurrentServerForeign() || sender == null || sender == Vars.player || message == null || message.trim().isEmpty()) return;
+        markRecentPlayerLine(sender, message);
+        if(sender == null || sender == Vars.player || message == null || message.trim().isEmpty()) return;
+        if(!shouldTranslateWorldText(message)) return;
 
+        String sourceText = stripIncomingHint(message);
         String target = Core.settings.getString(incomingLanguageKey, "zh-Hans").trim();
-        TranslationContext context = buildTranslationContext(message, target);
+        TranslationContext context = buildTranslationContext(sourceText, target);
         String speaker = safeSpeaker(sender.plainName());
-        recordChat(speaker, message);
+        recordChat(speaker, sourceText);
         TranslationSlot slot = reserveIncomingSlot(speaker, message);
-        TranslationService.translate(message, target.isEmpty() ? "zh-Hans" : target, context, translated -> {
-            if(isCurrentServerForeign() && Vars.ui != null && Vars.ui.chatfrag != null){
+        translateWorldText(message, target.isEmpty() ? "zh-Hans" : target, translated -> {
+            if(Vars.ui != null && Vars.ui.chatfrag != null){
                 completeIncomingSlot(slot, "[lightgray]=> " + renderMarkup(translated) + "[]");
             }
         }, error -> {
@@ -202,6 +396,36 @@ public final class TranslatorFeature{
         }
     }
 
+    private static void markRecentPlayerLine(Player sender, String message){
+        if(sender == null || message == null || message.trim().isEmpty()) return;
+        recentPlayerLines.add(new RecentPlayerLine(safeSpeaker(sender.plainName()), message, Time.millis()));
+        cleanupRecentPlayerLines();
+    }
+
+    private static boolean isRecentPlayerChatLine(String renderedMessage){
+        cleanupRecentPlayerLines();
+        String rendered = normalizeForMatch(renderedMessage);
+        if(rendered.isEmpty()) return false;
+
+        for(RecentPlayerLine line : recentPlayerLines){
+            if(line.message.isEmpty() || !rendered.contains(line.message)) continue;
+            if(line.speaker.isEmpty() || rendered.contains(line.speaker)) return true;
+        }
+        return false;
+    }
+
+    private static void cleanupRecentPlayerLines(){
+        long now = Time.millis();
+        for(int i = recentPlayerLines.size - 1; i >= 0; i--){
+            if(now - recentPlayerLines.get(i).time > recentPlayerLineMillis){
+                recentPlayerLines.remove(i);
+            }
+        }
+        while(recentPlayerLines.size > 40){
+            recentPlayerLines.remove(0);
+        }
+    }
+
     private static Seq<ChatEntry> contextSnapshot(){
         int count = Math.max(0, Core.settings.getInt(contextMessagesKey, 3));
         Seq<ChatEntry> result = new Seq<>();
@@ -220,7 +444,35 @@ public final class TranslatorFeature{
         }
     }
 
+    private static TranslationContext buildTranslationContext(String text, String targetLanguage){
+        Seq<ChatEntry> context = contextSnapshot();
+        Seq<String> bundleHints = new Seq<>();
+        String fullBundleContext = "";
+        if(TranslationService.isOpenAiEnabled()){
+            if(Core.settings.getBool(fullBundleContextKey, false)){
+                fullBundleContext = buildFullBundleContext(currentBundleLanguage(), targetLanguage);
+            }else if(Core.settings.getBool(bundleHintsKey, false)){
+                bundleHints = findBundleHints(text, context, targetLanguage);
+            }
+        }
+        return new TranslationContext(context, bundleHints, null, targetLanguage, "", false, fullBundleContext);
+    }
+
+    public static TranslationContext buildOutgoingTranslationContext(String text, OutgoingMessage outgoing){
+        TranslationContext context = buildTranslationContext(text, outgoing == null ? null : outgoing.targetLanguage);
+        if(outgoing == null) return context;
+        return context.withOutgoingOverride(outgoing.overrideToken, outgoing.targetLanguage);
+    }
+
+    public static void recordOwnMessage(String message){
+        recordChat("You", message);
+    }
+
     private static Seq<String> findBundleHints(String currentMessage, Seq<ChatEntry> context, String targetLanguage){
+        return findBundleHints(currentMessage, context, targetLanguage, null);
+    }
+
+    private static Seq<String> findBundleHints(String currentMessage, Seq<ChatEntry> context, String targetLanguage, String sourceLanguageOverride){
         Seq<String> sourceTexts = new Seq<>();
         sourceTexts.add(currentMessage);
         for(ChatEntry entry : context){
@@ -229,7 +481,7 @@ public final class TranslatorFeature{
 
         Seq<String> result = new Seq<>();
         ObjectSet<String> seen = new ObjectSet<>();
-        String sourceLanguage = detectBundleLanguage(currentMessage, sourceTexts);
+        String sourceLanguage = sourceLanguageOverride == null || sourceLanguageOverride.trim().isEmpty() ? detectBundleLanguage(currentMessage, sourceTexts) : normalizeBundleLanguage(sourceLanguageOverride);
         String target = normalizeBundleLanguage(targetLanguage);
         GameBundle sourceBundle = bundleForLanguage(sourceLanguage);
         GameBundle targetBundle = bundleForLanguage(target);
@@ -261,6 +513,55 @@ public final class TranslatorFeature{
 
         Log.info("[Info] ForeignServerTranslator bundle hint scan: source=@ target=@ matches=@ message=@", sourceLanguage, target, result.size, oneLine(currentMessage));
         return result;
+    }
+
+    private static String buildFullBundleContext(String sourceLanguage, String targetLanguage){
+        String source = normalizeBundleLanguage(sourceLanguage);
+        String target = normalizeBundleLanguage(targetLanguage);
+        String cacheKey = source + "->" + target;
+        if(fullBundleCache.containsKey(cacheKey)) return fullBundleCache.get(cacheKey);
+
+        GameBundle sourceBundle = bundleForLanguage(source);
+        GameBundle targetBundle = bundleForLanguage(target);
+        GameBundle baseBundle = bundleForLanguage("en");
+        if(sourceBundle == null || targetBundle == null || baseBundle == null) return "";
+
+        ObjectSet<String> seen = new ObjectSet<>();
+        Seq<String> keys = new Seq<>();
+        collectBundleKeys(keys, seen, baseBundle);
+        collectBundleKeys(keys, seen, sourceBundle);
+        collectBundleKeys(keys, seen, targetBundle);
+        keys.sort(String::compareTo);
+
+        StringBuilder rows = new StringBuilder(keys.size * 64);
+        for(String key : keys){
+            String baseValue = baseBundle.get(key, "");
+            String sourceValue = sourceBundle.get(key, baseValue);
+            String targetValue = targetBundle.get(key, baseValue);
+            if(oneLine(sourceValue).isEmpty() && oneLine(targetValue).isEmpty()) continue;
+            rows.append(key)
+                .append(" | ")
+                .append(glossaryCell(sourceValue))
+                .append(" | ")
+                .append(glossaryCell(targetValue))
+                .append('\n');
+        }
+
+        String value = rows.toString();
+        fullBundleCache.put(cacheKey, value);
+        Log.info("[Info] ForeignServerTranslator built full bundle context: source=@ target=@ rows=@", source, target, keys.size);
+        return value;
+    }
+
+    private static void collectBundleKeys(Seq<String> keys, ObjectSet<String> seen, GameBundle bundle){
+        if(bundle == null) return;
+        for(String key : bundle.keys()){
+            if(seen.add(key)) keys.add(key);
+        }
+    }
+
+    private static String glossaryCell(String value){
+        return oneLine(value).replace('|', '/');
     }
 
     private static void addBundleKeys(ObjectSet<String> keys, GameBundle bundle){
@@ -301,6 +602,12 @@ public final class TranslatorFeature{
     private static String normalizeForMatch(String value){
         if(value == null) return "";
         return Strings.stripColors(value).replace('\n', ' ').replace('\r', ' ').replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isLocalBundleReference(String value){
+        if(value == null) return true;
+        String trimmed = value.trim();
+        return trimmed.matches("@[A-Za-z0-9_.\\-]+");
     }
 
     private static boolean containsCjk(String value){
@@ -369,9 +676,28 @@ public final class TranslatorFeature{
         return "en";
     }
 
+    public static String normalizeLanguageCode(String language){
+        if(language == null || language.trim().isEmpty()) return "";
+        return normalizeBundleLanguage(language);
+    }
+
     private static String normalizeBundleLanguage(String language){
         if(language == null || language.trim().isEmpty()) return currentBundleLanguage();
-        String normalized = language.trim().replace('_', '-');
+        String normalized = language.trim()
+            .replace("`", "")
+            .replace("\"", "")
+            .replace("'", "")
+            .replace('_', '-');
+        int newline = normalized.indexOf('\n');
+        if(newline >= 0) normalized = normalized.substring(0, newline);
+        normalized = normalized.trim();
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("\\b(zh[-](?:hans|hant|cn|tw|hk)|pt[-](?:br|pt)|sr[-](?:cyrl|latn)|[a-z]{2,3}(?:[-][a-z0-9]{2,8})?)\\b", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(normalized);
+        String matched = null;
+        while(matcher.find()){
+            matched = matcher.group(1);
+        }
+        if(matched != null) normalized = matched;
+        if(normalized.isEmpty()) return currentBundleLanguage();
         String lower = normalized.toLowerCase(Locale.ROOT);
         if(lower.equals("zh") || lower.equals("zh-hans") || lower.equals("zh-cn")) return "zh-Hans";
         if(lower.equals("zh-hant") || lower.equals("zh-tw") || lower.equals("zh-hk")) return "zh-Hant";
@@ -497,6 +823,18 @@ public final class TranslatorFeature{
         }
     }
 
+    public static final class IncomingHint{
+        public final String token;
+        public final String language;
+        public final String body;
+
+        IncomingHint(String token, String language, String body){
+            this.token = token;
+            this.language = language;
+            this.body = body;
+        }
+    }
+
     public static final class OutgoingMessage{
         public final String prefix;
         public final String body;
@@ -535,6 +873,34 @@ public final class TranslatorFeature{
         }
     }
 
+    private static final class RecentPlayerLine{
+        final String speaker;
+        final String message;
+        final long time;
+
+        RecentPlayerLine(String speaker, String message, long time){
+            this.speaker = normalizeForMatch(speaker);
+            this.message = normalizeForMatch(message);
+            this.time = time;
+        }
+    }
+
+    private static final class PendingServerTranslation{
+        final String server;
+        final String text;
+        final String targetLanguage;
+        final Cons<String> success;
+        final Cons<Throwable> failure;
+
+        PendingServerTranslation(String server, String text, String targetLanguage, Cons<String> success, Cons<Throwable> failure){
+            this.server = server == null ? "" : server;
+            this.text = text;
+            this.targetLanguage = targetLanguage;
+            this.success = success;
+            this.failure = failure;
+        }
+    }
+
     public static final class ChatEntry{
         public final String speaker;
         public final String message;
@@ -550,20 +916,30 @@ public final class TranslatorFeature{
         public final Seq<String> bundleHints;
         public final String outgoingOverrideToken;
         public final String outgoingTargetLanguage;
+        public final String sourceLanguage;
+        public final boolean serverText;
+        public final String fullBundleContext;
 
         public TranslationContext(Seq<ChatEntry> messages, Seq<String> bundleHints){
-            this(messages, bundleHints, null, null);
+            this(messages, bundleHints, null, null, "", false, "");
         }
 
         public TranslationContext(Seq<ChatEntry> messages, Seq<String> bundleHints, String outgoingOverrideToken, String outgoingTargetLanguage){
+            this(messages, bundleHints, outgoingOverrideToken, outgoingTargetLanguage, "", false, "");
+        }
+
+        public TranslationContext(Seq<ChatEntry> messages, Seq<String> bundleHints, String outgoingOverrideToken, String outgoingTargetLanguage, String sourceLanguage, boolean serverText, String fullBundleContext){
             this.messages = messages;
             this.bundleHints = bundleHints;
             this.outgoingOverrideToken = outgoingOverrideToken;
             this.outgoingTargetLanguage = outgoingTargetLanguage;
+            this.sourceLanguage = sourceLanguage == null ? "" : sourceLanguage;
+            this.serverText = serverText;
+            this.fullBundleContext = fullBundleContext == null ? "" : fullBundleContext;
         }
 
         public TranslationContext withOutgoingOverride(String token, String targetLanguage){
-            return new TranslationContext(messages, bundleHints, token, targetLanguage);
+            return new TranslationContext(messages, bundleHints, token, targetLanguage, sourceLanguage, serverText, fullBundleContext);
         }
     }
 }

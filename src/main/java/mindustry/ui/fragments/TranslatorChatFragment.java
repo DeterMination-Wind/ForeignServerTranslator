@@ -66,6 +66,9 @@ public class TranslatorChatFragment extends ChatFragment{
         super.addMessage(message);
         shiftTranslationSlots(0, 1);
         attachPendingTranslationSlots(message);
+        if(TranslatorFeature.shouldTranslateServerText(message)){
+            Time.runTask(1f, () -> TranslatorFeature.translateServerChatLine(message));
+        }
     }
 
     @Override
