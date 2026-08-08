@@ -10,12 +10,14 @@ import arc.util.Log;
 import mindustry.Vars;
 import mindustry.game.EventType.Trigger;
 import mindustry.gen.Building;
+import mindustry.gen.WorldLabel;
 import mindustry.world.blocks.logic.MessageBlock.MessageBuild;
 
 public final class WorldTextTranslator{
     private static final ObjectMap<String, String> messageTextCache = new ObjectMap<>();
     private static final ObjectMap<String, Object> inFlight = new ObjectMap<>();
     private static final int messageOverlayId = Integer.MIN_VALUE + 4242;
+    private static final int defaultLabelFlags = WorldLabel.flagBackground | WorldLabel.flagAutoscale | WorldLabel.flagOutline;
     private static boolean installed;
 
     private WorldTextTranslator(){
@@ -102,7 +104,7 @@ public final class WorldTextTranslator{
         if(Vars.ui instanceof TranslatorUI){
             ((TranslatorUI)Vars.ui).showLabelOnTop(text, id, duration, worldx, worldy + 8f);
         }else{
-            Vars.ui.showLabel(text, id, duration, worldx, worldy + 8f);
+            Vars.ui.showLabel(text, id, duration, worldx, worldy + 8f, defaultLabelFlags);
         }
     }
 
@@ -110,7 +112,7 @@ public final class WorldTextTranslator{
         if(Vars.ui instanceof TranslatorUI){
             ((TranslatorUI)Vars.ui).showLabelOnTop(null, messageOverlayId, 0f, 0f, 0f);
         }else if(Vars.ui != null){
-            Vars.ui.showLabel(null, messageOverlayId, 0f, 0f, 0f);
+            Vars.ui.showLabel(null, messageOverlayId, 0f, 0f, 0f, defaultLabelFlags);
         }
     }
 

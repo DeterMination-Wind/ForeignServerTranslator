@@ -44,21 +44,21 @@ public class TranslatorUI extends UI{
     }
 
     @Override
-    public void showLabel(@Nullable String info, int id, float duration, float worldx, float worldy){
+    public void showLabel(@Nullable String info, int id, float duration, float worldx, float worldy, int flags){
         if(info == null){
-            super.showLabel(null, id, duration, worldx, worldy);
+            super.showLabel(null, id, duration, worldx, worldy, flags);
             showLabelOnTop(null, id, 0f, 0f, 0f);
             return;
         }
 
         String source = TranslatorFeature.stripIncomingHint(info);
         if(!TranslatorFeature.shouldTranslateWorldText(info)){
-            super.showLabel(source, id, duration, worldx, worldy);
+            super.showLabel(source, id, duration, worldx, worldy, flags);
             showLabelOnTop(null, id, 0f, 0f, 0f);
             return;
         }
 
-        super.showLabel(source, id, duration, worldx, worldy);
+        super.showLabel(source, id, duration, worldx, worldy, flags);
         WorldTextTranslator.translateMessageText(info, translated -> showLabelOnTop(translated, id, duration, worldx, worldy + 8f));
     }
 
