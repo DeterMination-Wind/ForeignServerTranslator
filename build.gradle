@@ -3,14 +3,14 @@ plugins{
 }
 
 group = "foreignservertranslator"
-version = "1.2.0"
+version = "1.2.1"
 
 java{
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
 }
 
-def mindustryVersion = (findProperty("mindustryVersion") ?: "v157.4").toString()
+def mindustryVersion = (findProperty("mindustryVersion") ?: "v159").toString()
 def arcVersion = (findProperty("arcVersion") ?: "4d9760e264").toString()
 def archiveBase = project.name
 def versionedArchiveBase = "${project.name}-${project.version}"
@@ -71,6 +71,23 @@ tasks.register("jarAndroid", Jar){
 
 def buildOutDir = new File(rootDir.parentFile, "构建/${project.name}")
 def distOutDir = new File(project.projectDir, "dist")
+
+tasks.register("jarLocalDev", Jar){
+    group = "build"
+    description = "Packages the local ForeignServerTranslator dev test jar."
+    dependsOn tasks.named("classes")
+    archiveFileName = "ForeignServerTranslator-dev.jar"
+    destinationDirectory.set(buildOutDir)
+    from(sourceSets.main.output)
+    from(projectDir){
+        include "mod.json"
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+tasks.named("build").configure{
+    finalizedBy tasks.named("jarLocalDev")
+}
 
 tasks.register("copyZipToBuildDir", Copy){
     doNotTrackState("Copies into build output folder for convenience.")

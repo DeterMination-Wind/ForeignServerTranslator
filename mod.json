@@ -1,12 +1,12 @@
 {
   "displayName": "Foreign Server Translator / 外语服务器翻译",
-  "name": "foreign-server-translator",
+  "name": "ForeignServerTranslator-dev",
   "author": "DeterMination (BEK)",
   "repo": "DeterMination-Wind/ForeignServerTranslator",
   "main": "foreignservertranslator.ForeignServerTranslatorMod",
   "description": "Client-side translator for marked foreign-language Mindustry servers. / 标记外语服务器后自动翻译聊天的 Mindustry 客户端模组。",
-  "version": "1.2.0",
-  "minGameVersion": 157,
+  "version": "1.2.1",
+  "minGameVersion": 159,
   "hidden": true,
   "java": true
 }
