@@ -31,6 +31,15 @@ jobs:
       - name: Install Android build-tools
         run: sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
+      - name: Download Mindustry desktop jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .ci
+          curl -L --fail \
+            -o .ci/Mindustry.jar \
+            https://github.com/Anuken/Mindustry/releases/download/v159/Mindustry.jar
+
       - name: Build merged artifacts
         shell: bash
         run: |
@@ -41,7 +50,7 @@ jobs:
             chmod +x ./gradlew
             gradle_cmd="./gradlew"
           fi
-          $gradle_cmd --no-daemon clean deploy
+          $gradle_cmd --no-daemon clean deploy -PmindustryJar="$PWD/.ci/Mindustry.jar"
 
       - name: Prepare versioned release assets
         if: startsWith(github.ref, 'refs/tags/')

@@ -21,8 +21,11 @@ repositories{
 }
 
 dependencies{
-    // Neon-style: prefer building against an included Mindustry source project, then local cache, then JitPack.
-    if(rootProject.findProject(":core") != null){
+    // Neon-style: prefer an explicit local jar, then an included Mindustry source project, then local cache, then JitPack.
+    def explicitMindustryJar = (findProperty("mindustryJar") ?: System.getenv("MINDUSTRY_JAR"))?.toString()
+    if(explicitMindustryJar){
+        compileOnly files(explicitMindustryJar)
+    }else if(rootProject.findProject(":core") != null){
         compileOnly project(":core")
     }else{
         def gradleCache = new File(System.getProperty("user.home"), ".gradle/caches/modules-2/files-2.1")
