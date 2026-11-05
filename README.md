@@ -1,5 +1,7 @@
 # Foreign Server Translator / 外语服务器翻译
 
+> [NOTE] 若有反馈，请发送反馈到bugsoc@qq.com / If you have any feedback, please send it to bugsoc@qq.com
+
 ## 中文
 
 > 让外语服务器中的聊天、目标和世界文字更容易理解。
