@@ -1,5 +1,8 @@
 # Foreign Server Translator / 外语服务器翻译
 
+> [!NOTE]
+> 若有反馈，请发送反馈到bugsoc@qq.com / If you have any feedback, please send it to bugsoc@qq.com
+
 ## 中文
 
 > 让外语服务器中的聊天、目标和世界文字更容易理解。
@@ -43,7 +46,3 @@ When enabled, relevant chat, UI, world-text, and map-marker text is sent to the 
 ~~~powershell
 .\gradlew.bat deploy
 ~~~
-
-## 文档 / Documentation
-
-架构、开发、发布、测试与术语表见 [docs/README.md](docs/README.md)。Architecture, development, release, testing, and glossary docs live in [docs/README.md](docs/README.md).
